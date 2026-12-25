@@ -14,6 +14,7 @@ namespace Lilly.AdaptiveStorageAutoSelect
     {
         static Startup()
         {
+            Log.Message("[Adaptive Storage Auto Select] RimWorld startup scanner invoked the patch entry point.");
             PatchBootstrap.Initialize();
         }
     }
@@ -29,6 +30,7 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
         private static bool installed;
         private static bool watchingAssemblyLoads;
+        private static bool waitingForTargetLogged;
 
         internal static void Initialize()
         {
@@ -46,6 +48,13 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
         private static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args)
         {
+            if (args.LoadedAssembly != null
+                && args.LoadedAssembly.GetName().Name.IndexOf("AdaptiveStorageGlobalSettings", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Log.Message("[Adaptive Storage Auto Select] Detected target assembly load: "
+                    + args.LoadedAssembly.FullName);
+            }
+
             if (TryInstall())
             {
                 AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
@@ -60,47 +69,57 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 return true;
             }
 
-            bool hasAsgsTypes = AppDomain.CurrentDomain.GetAssemblies().Any(assembly =>
-                assembly.GetType(DialogType, false) != null
-                && assembly.GetType(FilterDrawerType, false) != null
-                && assembly.GetType(SettingsType, false) != null);
+            Type dialogType = FindTargetType(DialogType);
+            Type filterDrawerType = FindTargetType(FilterDrawerType);
+            Type settingsType = FindTargetType(SettingsType);
 
-            if (!hasAsgsTypes)
+            if (dialogType == null || filterDrawerType == null || settingsType == null)
             {
+                if (!waitingForTargetLogged)
+                {
+                    waitingForTargetLogged = true;
+                    Log.Warning("[Adaptive Storage Auto Select] Waiting for Adaptive Storage - Global Settings types. "
+                        + "Dialog=" + (dialogType != null)
+                        + ", FilterDrawer=" + (filterDrawerType != null)
+                        + ", Settings=" + (settingsType != null)
+                        + ". Check that the original mod is enabled and loaded.");
+                }
                 return false;
             }
+
+            waitingForTargetLogged = false;
 
             try
             {
                 Harmony harmony = new Harmony(HarmonyId);
 
-                Patch(harmony, DialogType, "DoWindowContents",
+                Patch(harmony, dialogType, DialogType, "DoWindowContents",
                     prefix: nameof(PatchMethods.EnterBuildingSettings),
                     finalizer: nameof(PatchMethods.LeaveBuildingSettings));
 
-                Patch(harmony, DialogType, "LateWindowOnGUI",
+                Patch(harmony, dialogType, DialogType, "LateWindowOnGUI",
                     prefix: nameof(PatchMethods.EnterBuildingSettings),
                     finalizer: nameof(PatchMethods.LeaveBuildingSettings));
 
-                Patch(harmony, FilterDrawerType, "Draw",
+                Patch(harmony, filterDrawerType, FilterDrawerType, "Draw",
                     prefix: nameof(PatchMethods.DrawFilterHeader));
 
-                Patch(harmony, DialogType, "ApplyChanges",
+                Patch(harmony, dialogType, DialogType, "ApplyChanges",
                     postfix: nameof(PatchMethods.AfterApplyBuildingSettings));
 
-                Patch(harmony, SettingsType, "ExposeData",
+                Patch(harmony, settingsType, SettingsType, "ExposeData",
                     postfix: nameof(PatchMethods.ExposeAutoSelectSettings));
 
-                Patch(harmony, OverrideServiceType, "InitializeAndApplySettings",
+                Patch(harmony, FindTargetType(OverrideServiceType), OverrideServiceType, "InitializeAndApplySettings",
                     postfix: nameof(PatchMethods.QueueAutoSelectSync));
 
-                Patch(harmony, OverrideServiceType, "ApplyAllSavedSettingsCore",
+                Patch(harmony, FindTargetType(OverrideServiceType), OverrideServiceType, "ApplyAllSavedSettingsCore",
                     postfix: nameof(PatchMethods.QueueAutoSelectSync));
 
-                Patch(harmony, LifecycleType, "CompleteDefinitionReload",
+                Patch(harmony, FindTargetType(LifecycleType), LifecycleType, "CompleteDefinitionReload",
                     postfix: nameof(PatchMethods.QueueAutoSelectSync));
 
-                Patch(harmony, LifecycleType, "ReloadDefinitions",
+                Patch(harmony, FindTargetType(LifecycleType), LifecycleType, "ReloadDefinitions",
                     postfix: nameof(PatchMethods.QueueAutoSelectSync));
 
                 installed = true;
@@ -115,15 +134,56 @@ namespace Lilly.AdaptiveStorageAutoSelect
             return installed;
         }
 
+        private static Type FindTargetType(string fullTypeName)
+        {
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            foreach (Assembly assembly in assemblies)
+            {
+                Type exact = assembly.GetType(fullTypeName, false);
+                if (exact != null)
+                {
+                    return exact;
+                }
+            }
+
+            string shortName = fullTypeName.Substring(fullTypeName.LastIndexOf('.') + 1);
+            foreach (Assembly assembly in assemblies)
+            {
+                Type[] types;
+                try
+                {
+                    types = assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException exception)
+                {
+                    types = exception.Types;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                Type match = types.FirstOrDefault(type => type != null && type.Name == shortName);
+                if (match != null)
+                {
+                    Log.Warning("[Adaptive Storage Auto Select] Resolved " + shortName
+                        + " using its runtime type name: " + match.FullName + ".");
+                    return match;
+                }
+            }
+
+            return null;
+        }
+
         private static void Patch(
             Harmony harmony,
+            Type targetType,
             string typeName,
             string methodName,
             string prefix = null,
             string postfix = null,
             string finalizer = null)
         {
-            Type targetType = AccessTools.TypeByName(typeName);
             MethodInfo original = targetType == null ? null : AccessTools.Method(targetType, methodName);
             if (original == null)
             {
@@ -189,7 +249,18 @@ namespace Lilly.AdaptiveStorageAutoSelect
         public static void EnterBuildingSettings(object __instance, out ThingDef __state)
         {
             __state = currentStorageDef;
-            currentStorageDef = GetMember(__instance, "def") as ThingDef;
+            currentStorageDef = GetStorageDef(__instance);
+            if (currentStorageDef == null)
+            {
+                LogOnce("missing-storage-context",
+                    "[Adaptive Storage Auto Select] Building settings dialog was entered, but no ThingDef field/property was found on "
+                    + (__instance == null ? "<null>" : __instance.GetType().FullName) + ".");
+            }
+            else
+            {
+                LogOnce("storage-context-found",
+                    "[Adaptive Storage Auto Select] Building settings context resolved to " + currentStorageDef.defName + ".");
+            }
         }
 
         public static Exception LeaveBuildingSettings(Exception __exception, ThingDef __state)
@@ -200,13 +271,26 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
         public static void DrawFilterHeader(object[] __args)
         {
-            if (currentStorageDef == null || __args == null || __args.Length < 2 || __args[1] == null)
+            if (currentStorageDef == null)
             {
+                LogOnce("drawer-without-storage",
+                    "[Adaptive Storage Auto Select] Filter drawer was called without an active building settings context; "
+                    + "the dialog context hook may not match this ASGS version.");
+                return;
+            }
+
+            if (__args == null || __args.Length < 2 || __args[1] == null)
+            {
+                LogOnce("drawer-argument-shape",
+                    "[Adaptive Storage Auto Select] Filter drawer arguments did not match the expected (Rect, filter session) shape.");
                 return;
             }
 
             try
             {
+                LogOnce("drawer-called",
+                    "[Adaptive Storage Auto Select] Filter drawer hook ran. Argument types: "
+                    + string.Join(", ", __args.Select(argument => argument == null ? "<null>" : argument.GetType().FullName)) + ".");
                 ThingFilter filter = GetWorkingFilter(__args[1]);
                 if (filter == null)
                 {
@@ -262,7 +346,7 @@ namespace Lilly.AdaptiveStorageAutoSelect
             }
 
             string storageDefName = storageDef.defName;
-            object filterSession = GetMember(__instance, "filterSession");
+            object filterSession = GetFilterSession(__instance);
             FilterEditState state = null;
             if (filterSession != null)
             {
@@ -482,6 +566,97 @@ namespace Lilly.AdaptiveStorageAutoSelect
             throw new InvalidOperationException("Unsupported Rect member: " + (member == null ? "<null>" : member.Name));
         }
 
+        private static ThingDef GetStorageDef(object instance)
+        {
+            if (instance == null)
+            {
+                return null;
+            }
+
+            string[] preferredNames = { "def", "buildingDef", "thingDef", "storageDef", "targetDef" };
+            foreach (string name in preferredNames)
+            {
+                ThingDef value = GetMember(instance, name) as ThingDef;
+                if (value != null)
+                {
+                    return value;
+                }
+            }
+
+            foreach (FieldInfo field in instance.GetType().GetFields(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (typeof(ThingDef).IsAssignableFrom(field.FieldType))
+                {
+                    ThingDef value = field.GetValue(instance) as ThingDef;
+                    if (value != null)
+                    {
+                        Log.Warning("[Adaptive Storage Auto Select] Resolved storage ThingDef through field "
+                            + field.Name + ".");
+                        return value;
+                    }
+                }
+            }
+
+            foreach (PropertyInfo property in instance.GetType().GetProperties(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (property.GetIndexParameters().Length == 0
+                    && typeof(ThingDef).IsAssignableFrom(property.PropertyType))
+                {
+                    try
+                    {
+                        ThingDef value = property.GetValue(instance, null) as ThingDef;
+                        if (value != null)
+                        {
+                            Log.Warning("[Adaptive Storage Auto Select] Resolved storage ThingDef through property "
+                                + property.Name + ".");
+                            return value;
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore unrelated throwing properties while scanning the dialog.
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static object GetFilterSession(object instance)
+        {
+            if (instance == null)
+            {
+                return null;
+            }
+
+            string[] preferredNames = { "filterSession", "editSession", "session" };
+            foreach (string name in preferredNames)
+            {
+                object value = GetMember(instance, name);
+                if (value != null && GetWorkingFilter(value) != null)
+                {
+                    return value;
+                }
+            }
+
+            foreach (FieldInfo field in instance.GetType().GetFields(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (field.FieldType.Name.IndexOf("FilterEditSession", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    object value = field.GetValue(instance);
+                    if (value != null)
+                    {
+                        return value;
+                    }
+                }
+            }
+
+            return null;
+        }
+
         private static ThingFilter GetWorkingFilter(object filterSession)
         {
             if (filterSession == null)
@@ -489,8 +664,22 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 return null;
             }
 
-            object value = GetMember(filterSession, "Working");
-            return value as ThingFilter;
+            if (filterSession is ThingFilter directFilter)
+            {
+                return directFilter;
+            }
+
+            string[] names = { "Working", "working", "filter", "Filter" };
+            foreach (string name in names)
+            {
+                object value = GetMember(filterSession, name);
+                if (value is ThingFilter thingFilter)
+                {
+                    return thingFilter;
+                }
+            }
+
+            return null;
         }
 
         private static ThingFilter GetFixedStorageFilter(ThingDef storageDef)
