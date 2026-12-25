@@ -33,8 +33,10 @@
 
 ## Source integration notes
 
+- Startup must run through a public `[StaticConstructorOnStartup]` type so RimWorld's startup scanner invokes it. Do not rely only on a C# `[ModuleInitializer]` in an otherwise unreferenced patch assembly.
 - The target mod is detected by its actual loaded assembly types; the patch must not require or replace the original assembly.
-- The checkbox UI is attached only while the target building settings dialog is active.
+- The checkbox UI is attached only while the target building settings dialog is active. It is drawn immediately above the per-building Storage defaults filter.
+- Startup logs each Harmony target registered so a missing UI hook can be diagnosed from Player.log.
 - Reflection is used for private target-mod members and for the target drawer's Rect/checkbox surface. Validate reflected names and signatures against the supported upstream version before changing them.
 - Keep snapshot serialization in the original mod settings lifecycle, and keep filter override persistence compatible with its existing `filterOverrides` data.
 
