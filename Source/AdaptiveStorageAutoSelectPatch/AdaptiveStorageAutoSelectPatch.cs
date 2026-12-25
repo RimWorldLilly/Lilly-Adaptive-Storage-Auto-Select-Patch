@@ -3,16 +3,15 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Verse;
 
 namespace Lilly.AdaptiveStorageAutoSelect
 {
-    internal static class ModuleEntryPoint
+    [StaticConstructorOnStartup]
+    public static class Startup
     {
-        [ModuleInitializer]
-        internal static void Initialize()
+        static Startup()
         {
             PatchBootstrap.Initialize();
         }
@@ -70,7 +69,6 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 return false;
             }
 
-            installed = true;
             try
             {
                 Harmony harmony = new Harmony(HarmonyId);
@@ -103,13 +101,17 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
                 Patch(harmony, LifecycleType, "ReloadDefinitions",
                     postfix: nameof(PatchMethods.QueueAutoSelectSync));
+
+                installed = true;
+                Log.Message("[Adaptive Storage Auto Select] Startup completed; Harmony patches were registered.");
             }
             catch (Exception exception)
             {
                 Log.Error("[Adaptive Storage Auto Select] Failed to install Harmony patches: " + exception);
+                return false;
             }
 
-            return true;
+            return installed;
         }
 
         private static void Patch(
@@ -138,6 +140,8 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 prefix: prefixMethod == null ? null : new HarmonyMethod(prefixMethod),
                 postfix: postfixMethod == null ? null : new HarmonyMethod(postfixMethod),
                 finalizer: finalizerMethod == null ? null : new HarmonyMethod(finalizerMethod));
+
+            Log.Message("[Adaptive Storage Auto Select] Patched " + typeName + "." + methodName + ".");
         }
     }
 
