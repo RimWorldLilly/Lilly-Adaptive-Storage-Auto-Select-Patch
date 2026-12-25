@@ -1,3 +1,5 @@
+[AI 작업 가이드](AI_WORK_GUIDE.md) | [공통 개발 지침](https://github.com/RimWorldLilly/RimWorldModBase/blob/master/README.MD)
+
 # Lilly - Adaptive Storage Auto Select Patch
 
 A standalone RimWorld 1.7 compatibility patch for [Adaptive Storage - Global Settings](https://github.com/RimWorldLilly/Adaptive-Storage---Global-Settings) by NuanKi.
@@ -24,14 +26,19 @@ The original mod is a required dependency. This patch does not include, replace,
 
 ## Build
 
-Run `Build.bat` from this repository's root. The script assumes the repository is installed under `RimWorld\Mods` and locates:
+The project targets .NET SDK 10 and RimWorld 1.7.
+
+For a local build, run `Build.bat` from the repository root. By default, the script assumes the repository is installed under `RimWorld\\Mods` and locates:
 
 - `Assembly-CSharp.dll` in the RimWorld installation root.
-- Harmony 3.0 in `workshop\content\294100\2009463077\1.7\Assemblies\0Harmony.dll`.
+- `UnityStubs.dll` in the RimWorld installation root.
+- Harmony 3.0 at `workshop\\content\\294100\\2009463077\\1.7\\Assemblies\\0Harmony.dll`.
 
 Set `RIMWORLD_DIR` or `HARMONY_DLL` before running the batch file to override those paths.
 
-The project targets .NET 10 for RimWorld 1.7. It intentionally does not reference `UnityEngine.CoreModule.dll`; the patch accesses the original filter drawer's Rect and checkbox API through reflection.
+GitHub Actions uses the three reference assemblies from [RimWorldModBase/dll](https://github.com/RimWorldLilly/RimWorldModBase/tree/master/dll), performs a Release build on Windows with .NET SDK 10, verifies the output, and commits only `1.7/Assemblies/LillyAdaptiveStorageAutoSelect.dll`. See [build workflow](.github/workflows/build.yml).
+
+The project intentionally does not reference `UnityEngine.CoreModule.dll`; it uses the RimWorld 1.7 `UnityStubs.dll` reference and accesses the original filter drawer's Rect and checkbox API through reflection.
 
 ## Attribution and license
 
