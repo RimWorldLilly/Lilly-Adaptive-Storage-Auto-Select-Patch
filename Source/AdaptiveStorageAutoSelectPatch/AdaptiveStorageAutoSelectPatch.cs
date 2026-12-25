@@ -171,10 +171,10 @@ namespace Lilly.AdaptiveStorageAutoSelect
         private static readonly HashSet<string> loggedWarnings = new HashSet<string>(StringComparer.Ordinal);
         private static MethodInfo checkboxLabeledMethod;
         private static ConstructorInfo rectConstructor;
-        private static FieldInfo rectX;
-        private static FieldInfo rectY;
-        private static FieldInfo rectWidth;
-        private static FieldInfo rectHeight;
+        private static MemberInfo rectX;
+        private static MemberInfo rectY;
+        private static MemberInfo rectWidth;
+        private static MemberInfo rectHeight;
         private static bool warnedAboutCheckboxReflection;
 
         private sealed class FilterEditState
@@ -414,10 +414,12 @@ namespace Lilly.AdaptiveStorageAutoSelect
                     new[] { typeof(float), typeof(float), typeof(float), typeof(float) },
                     null);
 
-                rectX = AccessTools.Field(rectType, "x");
-                rectY = AccessTools.Field(rectType, "y");
-                rectWidth = AccessTools.Field(rectType, "width");
-                rectHeight = AccessTools.Field(rectType, "height");
+                // UnityEngine.Rect exposes these values as properties in some runtime builds
+                // and as fields in reference/stub assemblies. Support both representations.
+                rectX = FindRectMember(rectType, "x");
+                rectY = FindRectMember(rectType, "y");
+                rectWidth = FindRectMember(rectType, "width");
+                rectHeight = FindRectMember(rectType, "height");
 
                 checkboxLabeledMethod = typeof(Widgets)
                     .GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -448,9 +450,36 @@ namespace Lilly.AdaptiveStorageAutoSelect
             }
         }
 
-        private static float ReadRectValue(FieldInfo field, object rect)
+        private static MemberInfo FindRectMember(Type rectType, string name)
         {
-            return Convert.ToSingle(field.GetValue(rect));
+            FieldInfo field = AccessTools.Field(rectType, name);
+            if (field != null)
+            {
+                return field;
+            }
+
+            PropertyInfo property = AccessTools.Property(rectType, name);
+            if (property != null && property.CanRead && property.GetIndexParameters().Length == 0)
+            {
+                return property;
+            }
+
+            return null;
+        }
+
+        private static float ReadRectValue(MemberInfo member, object rect)
+        {
+            if (member is FieldInfo field)
+            {
+                return Convert.ToSingle(field.GetValue(rect));
+            }
+
+            if (member is PropertyInfo property)
+            {
+                return Convert.ToSingle(property.GetValue(rect, null));
+            }
+
+            throw new InvalidOperationException("Unsupported Rect member: " + (member == null ? "<null>" : member.Name));
         }
 
         private static ThingFilter GetWorkingFilter(object filterSession)
