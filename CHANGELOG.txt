@@ -1,3 +1,7 @@
+v1.0.1
+- [라이선스] 자체 제작 호환 패치에 GNU GPL v3.0 only (GPL-3.0-only) 적용 및 LICENSE 추가
+- [문서/About] 한국어·영어 저작권 및 라이선스 고지 추가
+
 2026-12-25
 - Moved the standalone per-storage Auto-select all patch into its own repository.
 - Adds new storable ThingDefs after Adaptive Storage - Global Settings reapplies settings or definitions reload.
