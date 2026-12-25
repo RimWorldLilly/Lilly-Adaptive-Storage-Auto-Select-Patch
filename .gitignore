@@ -1,4 +1,9 @@
 Source/**/bin/
 Source/**/obj/
+.build/
+*.pdb
+*.mdb
+*.deps.json
+*.runtimeconfig.json
 *.user
 *.suo
