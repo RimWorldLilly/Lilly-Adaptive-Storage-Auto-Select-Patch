@@ -7,4 +7,6 @@
 - Added a Windows GitHub Actions build workflow using the RimWorldModBase reference DLLs.
 - Build verification: GitHub Actions run #2 succeeded on Windows with .NET SDK 10.0.405; 0 errors and one non-blocking CA2255 module-initializer warning. The generated mod DLL was committed.
 - In-game startup, UI behavior, save persistence, and hot-reload testing have not been performed.
-- Runtime entry-point correction: replaced the standalone ModuleInitializer with a public StaticConstructorOnStartup entry point so RimWorld explicitly invokes patch initialization. Added Harmony target registration logs; compile verification pending.
+- Runtime entry-point correction: replaced the standalone ModuleInitializer with a public StaticConstructorOnStartup entry point so RimWorld explicitly invokes patch initialization. Added Harmony target registration logs.
+- Build verification after the entry-point correction: GitHub Actions run #5 succeeded on Windows with .NET SDK 10.0.405; 0 warnings and 0 errors. The updated DLL was committed.
+- In-game UI visibility and storage-filter behavior still require runtime verification.
