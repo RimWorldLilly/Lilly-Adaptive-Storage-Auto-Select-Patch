@@ -4,4 +4,6 @@
 - Preserves manual exclusions and commits the item snapshot only after applying the building filter editor.
 - Added a unique patch package ID and a dependency on the original mod.
 - Build setup correction: added the required RimWorld 1.7 UnityStubs reference and .NET SDK 10 preflight checks.
-- Added a Windows GitHub Actions build workflow using the RimWorldModBase reference DLLs and a follow-up push to trigger its first build.
+- Added a Windows GitHub Actions build workflow using the RimWorldModBase reference DLLs.
+- Build verification: GitHub Actions run #2 succeeded on Windows with .NET SDK 10.0.405; 0 errors and one non-blocking CA2255 module-initializer warning. The generated mod DLL was committed.
+- In-game startup, UI behavior, save persistence, and hot-reload testing have not been performed.
