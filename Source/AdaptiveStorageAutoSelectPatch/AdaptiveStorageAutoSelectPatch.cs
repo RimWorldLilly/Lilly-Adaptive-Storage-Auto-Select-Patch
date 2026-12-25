@@ -294,6 +294,9 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 ThingFilter filter = GetWorkingFilter(__args[1]);
                 if (filter == null)
                 {
+                    LogOnce("missing-working-filter",
+                        "[Adaptive Storage Auto Select] Filter drawer hook ran, but its second argument did not expose a ThingFilter. Argument type: "
+                        + __args[1].GetType().FullName + ".");
                     return;
                 }
 
@@ -306,6 +309,9 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
                 if (!TryDrawCheckboxAndMoveFilter(__args, ref checkboxValue, out toggled))
                 {
+                    LogOnce("checkbox-draw-failed",
+                        "[Adaptive Storage Auto Select] Could not draw the checkbox for " + storageDefName
+                        + ". Rect type: " + __args[0].GetType().FullName + ".");
                     return;
                 }
 
@@ -339,7 +345,7 @@ namespace Lilly.AdaptiveStorageAutoSelect
 
         public static void AfterApplyBuildingSettings(object __instance)
         {
-            ThingDef storageDef = GetMember(__instance, "def") as ThingDef;
+            ThingDef storageDef = GetStorageDef(__instance);
             if (storageDef == null || string.IsNullOrEmpty(storageDef.defName))
             {
                 return;
@@ -451,6 +457,9 @@ namespace Lilly.AdaptiveStorageAutoSelect
             float height = ReadRectValue(rectHeight, originalRect);
             if (width <= 0f || height < HeaderHeight)
             {
+                LogOnce("rect-too-small",
+                    "[Adaptive Storage Auto Select] Filter drawer Rect is too small for the checkbox. "
+                    + "Width=" + width + ", Height=" + height + ".");
                 return false;
             }
 
@@ -530,7 +539,13 @@ namespace Lilly.AdaptiveStorageAutoSelect
                  || rectHeight == null || checkboxLabeledMethod == null) && !warnedAboutCheckboxReflection)
             {
                 warnedAboutCheckboxReflection = true;
-                Log.Warning("[Adaptive Storage Auto Select] The storage filter checkbox could not be attached to this ASGS UI version.");
+                Log.Warning("[Adaptive Storage Auto Select] The storage filter checkbox could not be attached to this ASGS UI version. "
+                    + "RectCtor=" + (rectConstructor != null)
+                    + ", X=" + (rectX != null)
+                    + ", Y=" + (rectY != null)
+                    + ", Width=" + (rectWidth != null)
+                    + ", Height=" + (rectHeight != null)
+                    + ", CheckboxLabeled=" + (checkboxLabeledMethod != null) + ".");
             }
         }
 
