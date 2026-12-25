@@ -1,0 +1,98 @@
+name: Build and commit mod DLL
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mod-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out mod repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Check out RimWorldModBase reference DLLs
+        uses: actions/checkout@v6
+        with:
+          repository: RimWorldLilly/RimWorldModBase
+          ref: master
+          path: .build/RimWorldModBase
+          sparse-checkout: dll
+          persist-credentials: false
+
+      - name: Set up .NET SDK 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build RimWorld 1.7 patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $referenceRoot = Join-Path $env:GITHUB_WORKSPACE ".build/RimWorldModBase/dll"
+          $requiredReferences = @(
+            "Assembly-CSharp.dll",
+            "UnityStubs.dll",
+            "0Harmony.dll"
+          )
+
+          foreach ($file in $requiredReferences) {
+            $path = Join-Path $referenceRoot $file
+            if (-not (Test-Path $path)) {
+              throw "Required RimWorld 1.7 reference assembly is missing: $path"
+            }
+          }
+
+          $project = "Source/AdaptiveStorageAutoSelectPatch/AdaptiveStorageAutoSelectPatch.csproj"
+          $harmony = Join-Path $referenceRoot "0Harmony.dll"
+          dotnet build $project --configuration Release --nologo "-p:RimWorldDir=$referenceRoot" "-p:HarmonyDll=$harmony"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $output = "1.7/Assemblies/LillyAdaptiveStorageAutoSelect.dll"
+          if (-not (Test-Path $output)) {
+            throw "Build succeeded but the expected mod assembly was not created: $output"
+          }
+
+          Write-Host "Verified build output: $output"
+
+      - name: Commit generated mod DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          $output = "1.7/Assemblies/LillyAdaptiveStorageAutoSelect.dll"
+          git add -- $output
+          git diff --cached --quiet
+          $diffExitCode = $LASTEXITCODE
+
+          if ($diffExitCode -eq 0) {
+            Write-Host "The generated DLL is unchanged; no commit is needed."
+            exit 0
+          }
+
+          if ($diffExitCode -ne 1) {
+            exit $diffExitCode
+          }
+
+          git commit -m "Build: update LillyAdaptiveStorageAutoSelect.dll [skip ci]"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          git push origin "HEAD:$env:GITHUB_REF_NAME"
