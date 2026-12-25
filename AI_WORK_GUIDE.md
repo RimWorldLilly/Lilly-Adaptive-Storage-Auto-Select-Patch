@@ -1,10 +1,46 @@
 # AI Work Guide
 
+## Required reading and project boundaries
+
 1. Read README.md and CHANGELOG.txt before changing this repository.
-2. This is a separate patch mod. Never commit patch files to the upstream Adaptive Storage - Global Settings repository.
-3. Target RimWorld 1.7 only.
-4. Keep the unique package ID `RimWorldLilly.AdaptiveStorageAutoSelectPatch`.
-5. Do not include or replace the upstream AdaptiveGlobalSettings.dll. Integrate through the separate Harmony assembly.
-6. Build using Build.bat or the project file with the RimWorld root Assembly-CSharp.dll and Harmony 3.0 1.7 assembly. Do not add a UnityEngine.CoreModule.dll reference.
-7. Keep auto-select state per storage ThingDef. Never overwrite manual exclusions for item defs that already exist in the saved snapshot.
-8. Update CHANGELOG.txt for each repository change. Clearly distinguish source changes, build verification, and in-game testing.
+2. Read the common [RimWorldModBase development rules](https://github.com/RimWorldLilly/RimWorldModBase/blob/master/README.MD), plus the relevant `.agents/skills/rimworld-development/SKILL.md` and `.agents/skills/rimworld-build/SKILL.md`.
+3. This is a separate patch mod. Never commit patch files to the upstream Adaptive Storage - Global Settings repository.
+4. Target RimWorld 1.7 only.
+5. Keep the unique package ID `RimWorldLilly.AdaptiveStorageAutoSelectPatch`.
+6. Do not include or replace the upstream `AdaptiveGlobalSettings.dll`. Integrate through the separate Harmony assembly.
+
+## Project and build configuration
+
+- Project: `Source/AdaptiveStorageAutoSelectPatch/AdaptiveStorageAutoSelectPatch.csproj`.
+- Target framework: .NET 10 (`net10.0`).
+- Assembly name: `LillyAdaptiveStorageAutoSelect`.
+- Output: `1.7/Assemblies/LillyAdaptiveStorageAutoSelect.dll`.
+- References: RimWorld root `Assembly-CSharp.dll`, RimWorld root `UnityStubs.dll`, and Harmony 3.0 / 1.7 `0Harmony.dll`.
+- Local build entry point: repository-root `Build.bat`. It checks for .NET SDK 10 and all three reference assemblies before invoking the actual project.
+- CI: `.github/workflows/build.yml` builds on Windows using the three reference DLLs checked out from `RimWorldLilly/RimWorldModBase/dll`. The workflow commits only the generated mod DLL after a successful build and output check.
+- Never add a `UnityEngine.CoreModule.dll` reference.
+- Keep all machine-specific paths out of the project and repository. `RIMWORLD_DIR` and `HARMONY_DLL` are optional local overrides.
+
+## Patch behavior that must be preserved
+
+- Keep auto-select state independently per storage `ThingDef`.
+- When first enabled, match the vanilla Allow all behavior.
+- On later updates, only select storable ThingDefs absent from the last committed snapshot.
+- Never overwrite manual exclusions for item defs already present in the saved snapshot.
+- Treat removed defs as absent from the snapshot; if they are later introduced again, select them as new.
+- Commit the editor snapshot only when the building settings are applied. Cancelling the editor must not consume new definitions.
+- Do not modify the global building filter or unrelated RimWorld filter windows.
+
+## Source integration notes
+
+- The target mod is detected by its actual loaded assembly types; the patch must not require or replace the original assembly.
+- The checkbox UI is attached only while the target building settings dialog is active.
+- Reflection is used for private target-mod members and for the target drawer's Rect/checkbox surface. Validate reflected names and signatures against the supported upstream version before changing them.
+- Keep snapshot serialization in the original mod settings lifecycle, and keep filter override persistence compatible with its existing `filterOverrides` data.
+
+## Verification and change tracking
+
+- Update CHANGELOG.txt for every repository change.
+- Report source checks, .NET compilation, and in-game tests as separate results.
+- Never report the build as successful unless the .NET SDK 10 Release build actually ran and the expected DLL exists.
+- A successful compile does not count as an in-game test.
