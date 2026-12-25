@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Lilly - Adaptive Storage Auto Select Patch</name>
+  <author>RimWorldLilly</author>
+  <packageId>RimWorldLilly.AdaptiveStorageAutoSelectPatch</packageId>
+  <supportedVersions>
+    <li>1.7</li>
+  </supportedVersions>
+  <description>Adds an optional per-storage automatic item selection setting to Adaptive Storage - Global Settings. When enabled, newly added storable item definitions are selected automatically while existing manual exclusions are preserved. Requires the original mod by NuanKi.
+
+More details: https://github.com/RimWorldLilly/Lilly-Adaptive-Storage-Auto-Select-Patch#readme
+Source code: https://github.com/RimWorldLilly/Lilly-Adaptive-Storage-Auto-Select-Patch/tree/main/Source</description>
+  <modDependencies>
+    <li>
+      <packageId>NuanKi.AdaptiveStorageGlobalSettings</packageId>
+      <displayName>Adaptive Storage - Global Settings</displayName>
+      <steamWorkshopUrl>https://steamcommunity.com/sharedfiles/filedetails/?id=3530785055</steamWorkshopUrl>
+      <downloadUrl>https://github.com/RimWorldLilly/Adaptive-Storage---Global-Settings</downloadUrl>
+    </li>
+    <li>
+      <packageId>brrainz.harmony</packageId>
+      <displayName>Harmony</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/2009463077</steamWorkshopUrl>
+      <downloadUrl>https://github.com/pardeike/Harmony/releases/latest</downloadUrl>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>NuanKi.AdaptiveStorageGlobalSettings</li>
+    <li>brrainz.harmony</li>
+  </loadAfter>
+</ModMetaData>

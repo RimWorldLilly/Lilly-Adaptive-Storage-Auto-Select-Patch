@@ -1,0 +1,5 @@
+2026-12-25
+- Moved the standalone per-storage Auto-select all patch into its own repository.
+- Adds new storable ThingDefs after Adaptive Storage - Global Settings reapplies settings or definitions reload.
+- Preserves manual exclusions and commits the item snapshot only after applying the building filter editor.
+- Added a unique patch package ID and a dependency on the original mod.

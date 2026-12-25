@@ -1,0 +1,783 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using Verse;
+
+namespace Lilly.AdaptiveStorageAutoSelect
+{
+    internal static class ModuleEntryPoint
+    {
+        [ModuleInitializer]
+        internal static void Initialize()
+        {
+            PatchBootstrap.Initialize();
+        }
+    }
+
+    internal static class PatchBootstrap
+    {
+        private const string HarmonyId = "RimWorldLilly.AdaptiveStorageAutoSelect";
+        private const string DialogType = "AdaptiveStorageGlobalSettings.Dialog_BuildingSettings";
+        private const string FilterDrawerType = "AdaptiveStorageGlobalSettings.ASGS_ThingFilterUIDrawer";
+        private const string SettingsType = "AdaptiveStorageGlobalSettings.ASGSSettings";
+        private const string OverrideServiceType = "AdaptiveStorageGlobalSettings.OverrideService";
+        private const string LifecycleType = "AdaptiveStorageGlobalSettings.FrameworkLifecycle";
+
+        private static bool installed;
+        private static bool watchingAssemblyLoads;
+
+        internal static void Initialize()
+        {
+            if (TryInstall())
+            {
+                return;
+            }
+
+            if (!watchingAssemblyLoads)
+            {
+                watchingAssemblyLoads = true;
+                AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+            }
+        }
+
+        private static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+        {
+            if (TryInstall())
+            {
+                AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+                watchingAssemblyLoads = false;
+            }
+        }
+
+        private static bool TryInstall()
+        {
+            if (installed)
+            {
+                return true;
+            }
+
+            bool hasAsgsTypes = AppDomain.CurrentDomain.GetAssemblies().Any(assembly =>
+                assembly.GetType(DialogType, false) != null
+                && assembly.GetType(FilterDrawerType, false) != null
+                && assembly.GetType(SettingsType, false) != null);
+
+            if (!hasAsgsTypes)
+            {
+                return false;
+            }
+
+            installed = true;
+            try
+            {
+                Harmony harmony = new Harmony(HarmonyId);
+
+                Patch(harmony, DialogType, "DoWindowContents",
+                    prefix: nameof(PatchMethods.EnterBuildingSettings),
+                    finalizer: nameof(PatchMethods.LeaveBuildingSettings));
+
+                Patch(harmony, DialogType, "LateWindowOnGUI",
+                    prefix: nameof(PatchMethods.EnterBuildingSettings),
+                    finalizer: nameof(PatchMethods.LeaveBuildingSettings));
+
+                Patch(harmony, FilterDrawerType, "Draw",
+                    prefix: nameof(PatchMethods.DrawFilterHeader));
+
+                Patch(harmony, DialogType, "ApplyChanges",
+                    postfix: nameof(PatchMethods.AfterApplyBuildingSettings));
+
+                Patch(harmony, SettingsType, "ExposeData",
+                    postfix: nameof(PatchMethods.ExposeAutoSelectSettings));
+
+                Patch(harmony, OverrideServiceType, "InitializeAndApplySettings",
+                    postfix: nameof(PatchMethods.QueueAutoSelectSync));
+
+                Patch(harmony, OverrideServiceType, "ApplyAllSavedSettingsCore",
+                    postfix: nameof(PatchMethods.QueueAutoSelectSync));
+
+                Patch(harmony, LifecycleType, "CompleteDefinitionReload",
+                    postfix: nameof(PatchMethods.QueueAutoSelectSync));
+
+                Patch(harmony, LifecycleType, "ReloadDefinitions",
+                    postfix: nameof(PatchMethods.QueueAutoSelectSync));
+            }
+            catch (Exception exception)
+            {
+                Log.Error("[Adaptive Storage Auto Select] Failed to install Harmony patches: " + exception);
+            }
+
+            return true;
+        }
+
+        private static void Patch(
+            Harmony harmony,
+            string typeName,
+            string methodName,
+            string prefix = null,
+            string postfix = null,
+            string finalizer = null)
+        {
+            Type targetType = AccessTools.TypeByName(typeName);
+            MethodInfo original = targetType == null ? null : AccessTools.Method(targetType, methodName);
+            if (original == null)
+            {
+                Log.Warning("[Adaptive Storage Auto Select] Could not find " + typeName + "." + methodName
+                    + "; this part of the patch will be unavailable.");
+                return;
+            }
+
+            MethodInfo prefixMethod = prefix == null ? null : AccessTools.Method(typeof(PatchMethods), prefix);
+            MethodInfo postfixMethod = postfix == null ? null : AccessTools.Method(typeof(PatchMethods), postfix);
+            MethodInfo finalizerMethod = finalizer == null ? null : AccessTools.Method(typeof(PatchMethods), finalizer);
+
+            harmony.Patch(
+                original,
+                prefix: prefixMethod == null ? null : new HarmonyMethod(prefixMethod),
+                postfix: postfixMethod == null ? null : new HarmonyMethod(postfixMethod),
+                finalizer: finalizerMethod == null ? null : new HarmonyMethod(finalizerMethod));
+        }
+    }
+
+    internal static class PatchMethods
+    {
+        private const string ModTypeName = "AdaptiveStorageGlobalSettings.ASGSMod";
+        private const string FilterCodecTypeName = "AdaptiveStorageGlobalSettings.FilterCodec";
+        private const string SerializableFilterTypeName = "AdaptiveStorageGlobalSettings.SerializableFilter";
+
+        private const string EnabledStorageDefsKey = "Lilly_AutoSelectAll_EnabledStorageDefs";
+        private const string KnownItemDefsKey = "Lilly_AutoSelectAll_KnownItemDefs";
+        private const char SnapshotRecordSeparator = '\t';
+        private const char SnapshotItemSeparator = '\u001f';
+        private const float HeaderHeight = 28f;
+        private const float CheckboxHeight = 24f;
+
+        [ThreadStatic]
+        private static ThingDef currentStorageDef;
+
+        private static List<string> enabledStorageDefs = new List<string>();
+        private static List<string> knownItemDefSnapshots = new List<string>();
+
+        private static readonly ConditionalWeakTable<object, FilterEditState> EditStates =
+            new ConditionalWeakTable<object, FilterEditState>();
+
+        private static readonly HashSet<string> loggedWarnings = new HashSet<string>(StringComparer.Ordinal);
+        private static MethodInfo checkboxLabeledMethod;
+        private static ConstructorInfo rectConstructor;
+        private static FieldInfo rectX;
+        private static FieldInfo rectY;
+        private static FieldInfo rectWidth;
+        private static FieldInfo rectHeight;
+        private static bool warnedAboutCheckboxReflection;
+
+        private sealed class FilterEditState
+        {
+            public string StorageDefName;
+            public bool Initialized;
+            public bool? EnabledOverride;
+            public bool NeedsSnapshotCommit;
+            public bool ResetSnapshotOnCommit;
+        }
+
+        public static void EnterBuildingSettings(object __instance, out ThingDef __state)
+        {
+            __state = currentStorageDef;
+            currentStorageDef = GetMember(__instance, "def") as ThingDef;
+        }
+
+        public static Exception LeaveBuildingSettings(Exception __exception, ThingDef __state)
+        {
+            currentStorageDef = __state;
+            return __exception;
+        }
+
+        public static void DrawFilterHeader(object[] __args)
+        {
+            if (currentStorageDef == null || __args == null || __args.Length < 2 || __args[1] == null)
+            {
+                return;
+            }
+
+            try
+            {
+                ThingFilter filter = GetWorkingFilter(__args[1]);
+                if (filter == null)
+                {
+                    return;
+                }
+
+                string storageDefName = currentStorageDef.defName;
+                FilterEditState state = EditStates.GetValue(__args[1], _ => new FilterEditState());
+                state.StorageDefName = storageDefName;
+
+                bool checkboxValue = state.EnabledOverride ?? IsAutoSelectEnabled(storageDefName);
+                bool toggled;
+
+                if (!TryDrawCheckboxAndMoveFilter(__args, ref checkboxValue, out toggled))
+                {
+                    return;
+                }
+
+                if (toggled)
+                {
+                    state.EnabledOverride = checkboxValue;
+                    if (checkboxValue)
+                    {
+                        // Match the vanilla "Allow all" action once, when the user enables this option.
+                        filter.SetAllowAll(null, false);
+                        state.ResetSnapshotOnCommit = true;
+                        state.NeedsSnapshotCommit = true;
+                    }
+                }
+
+                bool enabled = state.EnabledOverride ?? IsAutoSelectEnabled(storageDefName);
+                if (enabled && !state.Initialized && !state.ResetSnapshotOnCommit)
+                {
+                    HashSet<string> currentNames;
+                    List<ThingDef> currentDefs = GetCurrentStorableDefs(out currentNames);
+                    state.NeedsSnapshotCommit |= ReconcileFilter(currentStorageDef, filter, currentDefs, currentNames);
+                }
+
+                state.Initialized = true;
+            }
+            catch (Exception exception)
+            {
+                LogOnce("filter-header", "[Adaptive Storage Auto Select] Could not draw the per-storage filter option: " + exception);
+            }
+        }
+
+        public static void AfterApplyBuildingSettings(object __instance)
+        {
+            ThingDef storageDef = GetMember(__instance, "def") as ThingDef;
+            if (storageDef == null || string.IsNullOrEmpty(storageDef.defName))
+            {
+                return;
+            }
+
+            string storageDefName = storageDef.defName;
+            object filterSession = GetMember(__instance, "filterSession");
+            FilterEditState state = null;
+            if (filterSession != null)
+            {
+                EditStates.TryGetValue(filterSession, out state);
+            }
+
+            bool previouslyEnabled = IsAutoSelectEnabled(storageDefName);
+            bool enabled = state != null && state.EnabledOverride.HasValue
+                ? state.EnabledOverride.Value
+                : previouslyEnabled;
+
+            if (state != null && state.EnabledOverride.HasValue)
+            {
+                SetAutoSelectEnabled(storageDefName, enabled);
+            }
+
+            if (!enabled)
+            {
+                if (previouslyEnabled || (state != null && state.EnabledOverride.HasValue))
+                {
+                    SaveAsgsSettings();
+                }
+                return;
+            }
+
+            // The edit session is the authoritative copy just committed by ASGS.
+            ThingFilter filter = filterSession == null ? null : GetWorkingFilter(filterSession);
+            if (filter == null)
+            {
+                filter = GetFixedStorageFilter(storageDef);
+            }
+
+            if (filter == null)
+            {
+                LogOnce("missing-filter-" + storageDefName,
+                    "[Adaptive Storage Auto Select] Could not access the fixed storage filter for " + storageDefName + ".");
+                SaveAsgsSettings();
+                return;
+            }
+
+            HashSet<string> currentNames;
+            List<ThingDef> currentDefs = GetCurrentStorableDefs(out currentNames);
+            bool needsSnapshotCommit = state == null || !state.Initialized;
+
+            if (needsSnapshotCommit)
+            {
+                needsSnapshotCommit = ReconcileFilter(storageDef, filter, currentDefs, currentNames);
+            }
+
+            if (state != null)
+            {
+                needsSnapshotCommit |= state.NeedsSnapshotCommit || state.ResetSnapshotOnCommit;
+            }
+
+            if (needsSnapshotCommit)
+            {
+                if (PersistFilterOverride(storageDef, filter))
+                {
+                    SetKnownItemDefs(storageDefName, currentNames);
+                }
+                SaveAsgsSettings();
+            }
+            else if (state != null && state.EnabledOverride.HasValue)
+            {
+                SaveAsgsSettings();
+            }
+        }
+
+        public static void ExposeAutoSelectSettings()
+        {
+            EnsureLists();
+            Scribe_Collections.Look(ref enabledStorageDefs, EnabledStorageDefsKey, LookMode.Value);
+            Scribe_Collections.Look(ref knownItemDefSnapshots, KnownItemDefsKey, LookMode.Value);
+            EnsureLists();
+        }
+
+        public static void QueueAutoSelectSync()
+        {
+            LongEventHandler.ExecuteWhenFinished(SyncAllEnabledStorageFilters);
+        }
+
+        private static bool TryDrawCheckboxAndMoveFilter(object[] args, ref bool value, out bool toggled)
+        {
+            toggled = false;
+            object originalRect = args[0];
+            if (originalRect == null)
+            {
+                return false;
+            }
+
+            Type rectType = originalRect.GetType();
+            EnsureRectReflection(rectType);
+            if (rectConstructor == null || checkboxLabeledMethod == null
+                || rectX == null || rectY == null || rectWidth == null || rectHeight == null)
+            {
+                return false;
+            }
+
+            float x = ReadRectValue(rectX, originalRect);
+            float y = ReadRectValue(rectY, originalRect);
+            float width = ReadRectValue(rectWidth, originalRect);
+            float height = ReadRectValue(rectHeight, originalRect);
+            if (width <= 0f || height < HeaderHeight)
+            {
+                return false;
+            }
+
+            object checkboxRect = rectConstructor.Invoke(new object[] { x, y + 1f, width, CheckboxHeight });
+            object[] checkboxArgs =
+            {
+                checkboxRect,
+                "ASGS_AutoSelectAll".Translate().ToString(),
+                value,
+                false,
+                null,
+                null,
+                false,
+                false
+            };
+
+            checkboxLabeledMethod.Invoke(null, checkboxArgs);
+            bool newValue = (bool)checkboxArgs[2];
+            toggled = newValue != value;
+            value = newValue;
+
+            args[0] = rectConstructor.Invoke(new object[]
+            {
+                x,
+                y + HeaderHeight,
+                width,
+                Math.Max(0f, height - HeaderHeight)
+            });
+
+            return true;
+        }
+
+        private static void EnsureRectReflection(Type rectType)
+        {
+            if (rectConstructor != null && checkboxLabeledMethod != null)
+            {
+                return;
+            }
+
+            try
+            {
+                rectConstructor = rectType.GetConstructor(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null,
+                    new[] { typeof(float), typeof(float), typeof(float), typeof(float) },
+                    null);
+
+                rectX = AccessTools.Field(rectType, "x");
+                rectY = AccessTools.Field(rectType, "y");
+                rectWidth = AccessTools.Field(rectType, "width");
+                rectHeight = AccessTools.Field(rectType, "height");
+
+                checkboxLabeledMethod = typeof(Widgets)
+                    .GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .FirstOrDefault(method =>
+                    {
+                        if (method.Name != "CheckboxLabeled")
+                        {
+                            return false;
+                        }
+
+                        ParameterInfo[] parameters = method.GetParameters();
+                        return parameters.Length == 8
+                            && parameters[0].ParameterType == rectType
+                            && parameters[1].ParameterType == typeof(string)
+                            && parameters[2].ParameterType == typeof(bool).MakeByRefType();
+                    });
+            }
+            catch (Exception exception)
+            {
+                LogOnce("checkbox-reflection", "[Adaptive Storage Auto Select] UI reflection setup failed: " + exception);
+            }
+
+            if ((rectConstructor == null || rectX == null || rectY == null || rectWidth == null
+                 || rectHeight == null || checkboxLabeledMethod == null) && !warnedAboutCheckboxReflection)
+            {
+                warnedAboutCheckboxReflection = true;
+                Log.Warning("[Adaptive Storage Auto Select] The storage filter checkbox could not be attached to this ASGS UI version.");
+            }
+        }
+
+        private static float ReadRectValue(FieldInfo field, object rect)
+        {
+            return Convert.ToSingle(field.GetValue(rect));
+        }
+
+        private static ThingFilter GetWorkingFilter(object filterSession)
+        {
+            if (filterSession == null)
+            {
+                return null;
+            }
+
+            object value = GetMember(filterSession, "Working");
+            return value as ThingFilter;
+        }
+
+        private static ThingFilter GetFixedStorageFilter(ThingDef storageDef)
+        {
+            object building = GetMember(storageDef, "building");
+            if (building == null)
+            {
+                return null;
+            }
+
+            object fixedSettings = GetMember(building, "fixedStorageSettings");
+            if (fixedSettings == null)
+            {
+                return null;
+            }
+
+            return GetMember(fixedSettings, "filter") as ThingFilter;
+        }
+
+        private static object GetMember(object instance, string name)
+        {
+            if (instance == null)
+            {
+                return null;
+            }
+
+            Type type = instance.GetType();
+            FieldInfo field = AccessTools.Field(type, name);
+            if (field != null)
+            {
+                return field.GetValue(instance);
+            }
+
+            PropertyInfo property = AccessTools.Property(type, name);
+            if (property != null && property.GetIndexParameters().Length == 0)
+            {
+                return property.GetValue(instance, null);
+            }
+
+            return null;
+        }
+
+        private static bool IsAutoSelectEnabled(string storageDefName)
+        {
+            EnsureLists();
+            return enabledStorageDefs.Contains(storageDefName, StringComparer.Ordinal);
+        }
+
+        private static void SetAutoSelectEnabled(string storageDefName, bool enabled)
+        {
+            EnsureLists();
+            enabledStorageDefs.RemoveAll(name => string.Equals(name, storageDefName, StringComparison.Ordinal));
+            if (enabled)
+            {
+                enabledStorageDefs.Add(storageDefName);
+            }
+        }
+
+        private static bool ReconcileFilter(
+            ThingDef storageDef,
+            ThingFilter filter,
+            List<ThingDef> currentDefs,
+            HashSet<string> currentNames)
+        {
+            if (storageDef == null || filter == null)
+            {
+                return false;
+            }
+
+            HashSet<string> knownNames;
+            bool hasSnapshot = TryGetKnownItemDefs(storageDef.defName, out knownNames);
+            if (!hasSnapshot)
+            {
+                // First use (or a missing snapshot): apply the same selection as vanilla's Allow all button.
+                filter.SetAllowAll(null, false);
+                return true;
+            }
+
+            foreach (ThingDef itemDef in currentDefs)
+            {
+                if (!knownNames.Contains(itemDef.defName))
+                {
+                    // Only newly introduced storable defs are selected. Existing manual exclusions remain intact.
+                    filter.SetAllow(itemDef, true);
+                }
+            }
+
+            return !knownNames.SetEquals(currentNames);
+        }
+
+        private static List<ThingDef> GetCurrentStorableDefs(out HashSet<string> names)
+        {
+            names = new HashSet<string>(StringComparer.Ordinal);
+            List<ThingDef> result = new List<ThingDef>();
+
+            foreach (ThingDef itemDef in DefDatabase<ThingDef>.AllDefsListForReading)
+            {
+                if (itemDef == null || string.IsNullOrEmpty(itemDef.defName) || !itemDef.EverStorable(true))
+                {
+                    continue;
+                }
+
+                if (names.Add(itemDef.defName))
+                {
+                    result.Add(itemDef);
+                }
+            }
+
+            return result;
+        }
+
+        private static bool TryGetKnownItemDefs(string storageDefName, out HashSet<string> names)
+        {
+            EnsureLists();
+            names = new HashSet<string>(StringComparer.Ordinal);
+            string prefix = storageDefName + SnapshotRecordSeparator;
+
+            foreach (string record in knownItemDefSnapshots)
+            {
+                if (record == null || !record.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string items = record.Substring(prefix.Length);
+                if (!string.IsNullOrEmpty(items))
+                {
+                    foreach (string itemName in items.Split(SnapshotItemSeparator))
+                    {
+                        if (!string.IsNullOrEmpty(itemName))
+                        {
+                            names.Add(itemName);
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void SetKnownItemDefs(string storageDefName, HashSet<string> names)
+        {
+            EnsureLists();
+            string prefix = storageDefName + SnapshotRecordSeparator;
+            knownItemDefSnapshots.RemoveAll(record => record != null && record.StartsWith(prefix, StringComparison.Ordinal));
+
+            string serializedNames = string.Join(
+                SnapshotItemSeparator.ToString(),
+                names.OrderBy(name => name, StringComparer.Ordinal));
+
+            knownItemDefSnapshots.Add(prefix + serializedNames);
+        }
+
+        private static void SyncAllEnabledStorageFilters()
+        {
+            EnsureLists();
+            if (enabledStorageDefs.Count == 0)
+            {
+                return;
+            }
+
+            List<ThingDef> currentDefs = GetCurrentStorableDefs(out HashSet<string> currentNames);
+            bool settingsChanged = false;
+            List<string> storageNames = new List<string>(enabledStorageDefs);
+
+            foreach (string storageDefName in storageNames)
+            {
+                try
+                {
+                    ThingDef storageDef = DefDatabase<ThingDef>.AllDefsListForReading
+                        .FirstOrDefault(def => def != null && def.defName == storageDefName);
+                    if (storageDef == null)
+                    {
+                        // Keep the setting dormant; the storage def may return after a mod is re-enabled.
+                        continue;
+                    }
+
+                    ThingFilter filter = GetFixedStorageFilter(storageDef);
+                    if (filter == null)
+                    {
+                        continue;
+                    }
+
+                    bool changed = ReconcileFilter(storageDef, filter, currentDefs, currentNames);
+                    if (!changed)
+                    {
+                        continue;
+                    }
+
+                    if (PersistFilterOverride(storageDef, filter))
+                    {
+                        SetKnownItemDefs(storageDefName, currentNames);
+                        settingsChanged = true;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    LogOnce("sync-" + storageDefName,
+                        "[Adaptive Storage Auto Select] Could not update storage " + storageDefName + ": " + exception);
+                }
+            }
+
+            if (settingsChanged)
+            {
+                SaveAsgsSettings();
+            }
+        }
+
+        private static bool PersistFilterOverride(ThingDef storageDef, ThingFilter filter)
+        {
+            try
+            {
+                Type modType = AccessTools.TypeByName(ModTypeName);
+                Type codecType = AccessTools.TypeByName(FilterCodecTypeName);
+                Type serializableFilterType = AccessTools.TypeByName(SerializableFilterTypeName);
+                if (modType == null || codecType == null || serializableFilterType == null)
+                {
+                    return false;
+                }
+
+                FieldInfo settingsField = AccessTools.Field(modType, "settings");
+                if (settingsField == null)
+                {
+                    return false;
+                }
+
+                object modInstance = settingsField.IsStatic ? null : FindModInstance(modType);
+                object settings = settingsField.GetValue(modInstance);
+                if (settings == null)
+                {
+                    return false;
+                }
+
+                FieldInfo overridesField = AccessTools.Field(settings.GetType(), "filterOverrides");
+                if (overridesField == null)
+                {
+                    return false;
+                }
+
+                IDictionary overrides = overridesField.GetValue(settings) as IDictionary;
+                if (overrides == null)
+                {
+                    Type dictionaryType = typeof(Dictionary<,>).MakeGenericType(typeof(string), serializableFilterType);
+                    overrides = (IDictionary)Activator.CreateInstance(dictionaryType);
+                    overridesField.SetValue(settings, overrides);
+                }
+
+                MethodInfo capture = AccessTools.Method(
+                    codecType,
+                    "Capture",
+                    new[] { typeof(ThingFilter), serializableFilterType });
+
+                if (capture == null)
+                {
+                    return false;
+                }
+
+                object previous = overrides.Contains(storageDef.defName) ? overrides[storageDef.defName] : null;
+                object captured = capture.Invoke(null, new[] { (object)filter, previous });
+                if (captured == null)
+                {
+                    return false;
+                }
+
+                overrides[storageDef.defName] = captured;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                LogOnce("persist-filter", "[Adaptive Storage Auto Select] Could not persist the updated storage filter: " + exception);
+                return false;
+            }
+        }
+
+        private static object FindModInstance(Type modType)
+        {
+            foreach (Mod mod in LoadedModManager.ModHandles)
+            {
+                if (mod != null && mod.GetType() == modType)
+                {
+                    return mod;
+                }
+            }
+
+            return null;
+        }
+
+        private static void SaveAsgsSettings()
+        {
+            try
+            {
+                Type modType = AccessTools.TypeByName(ModTypeName);
+                MethodInfo writeSettings = modType == null ? null : AccessTools.Method(modType, "WriteSettingsNow");
+                if (writeSettings == null)
+                {
+                    return;
+                }
+
+                object target = writeSettings.IsStatic ? null : FindModInstance(modType);
+                writeSettings.Invoke(target, null);
+            }
+            catch (Exception exception)
+            {
+                LogOnce("save-settings", "[Adaptive Storage Auto Select] Could not save the ASGS settings: " + exception);
+            }
+        }
+
+        private static void EnsureLists()
+        {
+            enabledStorageDefs ??= new List<string>();
+            knownItemDefSnapshots ??= new List<string>();
+        }
+
+        private static void LogOnce(string key, string message)
+        {
+            if (loggedWarnings.Add(key))
+            {
+                Log.Warning(message);
+            }
+        }
+    }
+}
