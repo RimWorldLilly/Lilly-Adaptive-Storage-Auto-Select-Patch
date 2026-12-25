@@ -10,7 +10,7 @@ using Verse;
 namespace Lilly.AdaptiveStorageAutoSelect
 {
     [StaticConstructorOnStartup]
-    public static class Startup
+    public class Startup
     {
         static Startup()
         {
