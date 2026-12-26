@@ -48,5 +48,5 @@ https://github.com/RimWorldLilly/Lilly-Adaptive-Storage-Auto-Select-Patch</descr
     <li>NuanKi.AdaptiveStorageGlobalSettings</li>
     <li>brrainz.harmony</li>
   </loadAfter>
-  <modVersion IgnoreIfNoMatchingField="True">1.0.4</modVersion>
+  <modVersion IgnoreIfNoMatchingField="True">1.0.5</modVersion>
 </ModMetaData>

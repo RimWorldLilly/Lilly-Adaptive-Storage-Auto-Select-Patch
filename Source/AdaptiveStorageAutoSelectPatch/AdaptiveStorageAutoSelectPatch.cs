@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text;
 using HarmonyLib;
 using Verse;
 
@@ -215,7 +216,8 @@ namespace Lilly.AdaptiveStorageAutoSelect
         private const string EnabledStorageDefsKey = "Lilly_AutoSelectAll_EnabledStorageDefs";
         private const string KnownItemDefsKey = "Lilly_AutoSelectAll_KnownItemDefs";
         private const char SnapshotRecordSeparator = '\t';
-        private const char SnapshotItemSeparator = '\u001f';
+        private const char SnapshotItemSeparator = ';';
+        private const string EncodedSnapshotPrefix = "b64:";
         private const float HeaderHeight = 28f;
         private const float CheckboxHeight = 24f;
 
@@ -822,11 +824,43 @@ namespace Lilly.AdaptiveStorageAutoSelect
                 string items = record.Substring(prefix.Length);
                 if (!string.IsNullOrEmpty(items))
                 {
-                    foreach (string itemName in items.Split(SnapshotItemSeparator))
+                    if (items.StartsWith(EncodedSnapshotPrefix, StringComparison.Ordinal))
                     {
-                        if (!string.IsNullOrEmpty(itemName))
+                        // Base64 keeps arbitrary ThingDef names safe for XML 1.0 serialization.
+                        string encodedItems = items.Substring(EncodedSnapshotPrefix.Length);
+                        if (!string.IsNullOrEmpty(encodedItems))
                         {
-                            names.Add(itemName);
+                            foreach (string encodedName in encodedItems.Split(SnapshotItemSeparator))
+                            {
+                                if (string.IsNullOrEmpty(encodedName))
+                                {
+                                    continue;
+                                }
+
+                                try
+                                {
+                                    names.Add(Encoding.UTF8.GetString(Convert.FromBase64String(encodedName)));
+                                }
+                                catch (FormatException)
+                                {
+                                    // Retain the value rather than treating a damaged snapshot as a first-use snapshot.
+                                    names.Add(encodedName);
+                                    LogOnce("invalid-snapshot-encoding-" + storageDefName,
+                                        "[Adaptive Storage Auto Select] A stored item snapshot entry could not be decoded; "
+                                        + "the original value was retained.");
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Read legacy in-memory snapshots. U+001F is not valid in XML 1.0 and is never written again.
+                        foreach (string itemName in items.Split('\u001f'))
+                        {
+                            if (!string.IsNullOrEmpty(itemName))
+                            {
+                                names.Add(itemName);
+                            }
                         }
                     }
                 }
@@ -843,9 +877,10 @@ namespace Lilly.AdaptiveStorageAutoSelect
             string prefix = storageDefName + SnapshotRecordSeparator;
             knownItemDefSnapshots.RemoveAll(record => record != null && record.StartsWith(prefix, StringComparison.Ordinal));
 
-            string serializedNames = string.Join(
+            string serializedNames = EncodedSnapshotPrefix + string.Join(
                 SnapshotItemSeparator.ToString(),
-                names.OrderBy(name => name, StringComparer.Ordinal));
+                names.OrderBy(name => name, StringComparer.Ordinal)
+                    .Select(name => Convert.ToBase64String(Encoding.UTF8.GetBytes(name))));
 
             knownItemDefSnapshots.Add(prefix + serializedNames);
         }

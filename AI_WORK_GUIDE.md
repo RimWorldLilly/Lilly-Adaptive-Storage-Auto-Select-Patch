@@ -39,6 +39,8 @@
 - Startup logs each Harmony target registered so a missing UI hook can be diagnosed from Player.log.
 - Reflection is used for private target-mod members and for the target drawer's Rect/checkbox surface. Validate reflected names and signatures against the supported upstream version before changing them.
 - Keep snapshot serialization in the original mod settings lifecycle, and keep filter override persistence compatible with its existing `filterOverrides` data.
+- Every string written through Scribe/XML must contain only XML 1.0 legal characters. Never write raw control separators such as U+001F; encode arbitrary Def-name collections (for example, Base64 entries separated by a printable ASCII delimiter) before serialization.
+- Keep a recognizable encoding prefix on serialized snapshots so readers can distinguish the safe representation from legacy in-memory values.
 
 ## Verification and change tracking
 

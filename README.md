@@ -13,8 +13,13 @@ Adds an **자동으로 모두 선택** option above each storage building's **St
 - After Adaptive Storage - Global Settings reapplies its saved filters, and after definition reloads, the patch compares the current storable ThingDef names with the last committed snapshot.
 - Only newly introduced storable definitions are selected. Existing manual exclusions are preserved.
 - Removed definitions are removed from the snapshot. If the same definition is added again later, it is treated as new and selected.
+- Snapshot item names are Base64-encoded with XML-safe separators before being written through RimWorld Scribe, avoiding invalid XML control characters.
 - Changes made in a building's filter editor are committed only when the user applies the building settings. Cancelling the editor does not consume the newly introduced definitions.
 - The global building filter and unrelated RimWorld filter windows are not changed.
+
+## Settings persistence
+
+The per-storage enablement list and known-item snapshots are added to the original mod settings Scribe lifecycle. Snapshot entries use a versioned Base64 representation because XML 1.0 does not permit control characters such as U+001F in text nodes. The actual storage filter override remains in Adaptive Storage - Global Settings' existing `filterOverrides` data.
 
 The original mod is a required dependency. This patch does not include, replace, or modify the original mod's DLL.
 
